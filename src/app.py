@@ -5,14 +5,40 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 import os
+import secrets
+import time
 from pathlib import Path
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
+
+TEACHER_SESSION_COOKIE = "teacher_session"
+TEACHER_SESSION_DURATION = 8 * 60 * 60
+teacher_sessions: dict[str, float] = {}
+
+
+class TeacherLogin(BaseModel):
+    username: str
+    password: str
+
+
+def secure_teacher_cookie() -> bool:
+    return os.getenv("TEACHER_COOKIE_SECURE", "").lower() == "true"
+
+
+def require_teacher(request: Request) -> None:
+    session_token = request.cookies.get(TEACHER_SESSION_COOKIE)
+    expires_at = teacher_sessions.get(session_token) if session_token else None
+    if expires_at is None or expires_at <= time.time():
+        if session_token:
+            teacher_sessions.pop(session_token, None)
+        raise HTTPException(status_code=401, detail="Teacher sign-in required")
+
 
 # Mount the static files directory
 current_dir = Path(__file__).parent
@@ -88,8 +114,65 @@ def get_activities():
     return activities
 
 
+@app.post("/teacher/login")
+def teacher_login(credentials: TeacherLogin, response: Response):
+    teacher_username = os.getenv("TEACHER_USERNAME")
+    teacher_password = os.getenv("TEACHER_PASSWORD")
+    if not teacher_username or not teacher_password:
+        raise HTTPException(
+            status_code=503,
+            detail="Teacher sign-in is not configured"
+        )
+
+    username_matches = secrets.compare_digest(
+        credentials.username, teacher_username
+    )
+    password_matches = secrets.compare_digest(
+        credentials.password, teacher_password
+    )
+    if not (username_matches & password_matches):
+        raise HTTPException(status_code=401, detail="Invalid teacher credentials")
+
+    session_token = secrets.token_urlsafe(32)
+    teacher_sessions[session_token] = time.time() + TEACHER_SESSION_DURATION
+    response.set_cookie(
+        key=TEACHER_SESSION_COOKIE,
+        value=session_token,
+        max_age=TEACHER_SESSION_DURATION,
+        httponly=True,
+        secure=secure_teacher_cookie(),
+        samesite="strict",
+        path="/",
+    )
+    return {"message": "Signed in as a teacher"}
+
+
+@app.get("/teacher/session")
+def get_teacher_session(_: None = Depends(require_teacher)):
+    return {"authenticated": True}
+
+
+@app.post("/teacher/logout")
+def teacher_logout(request: Request, response: Response):
+    session_token = request.cookies.get(TEACHER_SESSION_COOKIE)
+    if session_token:
+        teacher_sessions.pop(session_token, None)
+    response.delete_cookie(
+        key=TEACHER_SESSION_COOKIE,
+        httponly=True,
+        secure=secure_teacher_cookie(),
+        samesite="strict",
+        path="/",
+    )
+    return {"message": "Signed out"}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    _: None = Depends(require_teacher),
+):
     """Sign up a student for an activity"""
     # Validate activity exists
     if activity_name not in activities:
@@ -111,7 +194,11 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    _: None = Depends(require_teacher),
+):
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
