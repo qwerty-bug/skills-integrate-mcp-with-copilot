@@ -3,6 +3,24 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
+  const signupContainer = document.getElementById("signup-container");
+  const teacherLoginForm = document.getElementById("teacher-login-form");
+  const teacherLogoutButton = document.getElementById("teacher-logout-button");
+  const teacherMessage = document.getElementById("teacher-message");
+  let isTeacher = false;
+
+  function setTeacherMode(authenticated) {
+    isTeacher = authenticated;
+    teacherLoginForm.classList.toggle("hidden", authenticated);
+    teacherLogoutButton.classList.toggle("hidden", !authenticated);
+    signupContainer.classList.toggle("hidden", !authenticated);
+  }
+
+  function showTeacherMessage(message, isError = false) {
+    teacherMessage.textContent = message;
+    teacherMessage.className = isError ? "error" : "success";
+    teacherMessage.classList.remove("hidden");
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -12,6 +30,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
+      activitySelect.length = 1;
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -30,7 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 ${details.participants
                   .map(
                     (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                      `<li><span class="participant-email">${email}</span>${isTeacher ? `<button class="delete-btn" data-activity="${name}" data-email="${email}" aria-label="Unregister ${email}">Remove</button>` : ""}</li>`
                   )
                   .join("")}
               </ul>
@@ -67,6 +86,54 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  teacherLoginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formData = new FormData(teacherLoginForm);
+
+    try {
+      const response = await fetch("/teacher/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: formData.get("username"),
+          password: formData.get("password"),
+        }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        showTeacherMessage(result.detail || "Unable to sign in", true);
+        return;
+      }
+
+      teacherLoginForm.reset();
+      teacherMessage.classList.add("hidden");
+      setTeacherMode(true);
+      fetchActivities();
+    } catch (error) {
+      showTeacherMessage("Failed to sign in. Please try again.", true);
+      console.error("Error signing in:", error);
+    }
+  });
+
+  teacherLogoutButton.addEventListener("click", async () => {
+    try {
+      const response = await fetch("/teacher/logout", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) {
+        showTeacherMessage(result.detail || "Unable to sign out", true);
+        return;
+      }
+
+      setTeacherMode(false);
+      teacherMessage.classList.add("hidden");
+      fetchActivities();
+    } catch (error) {
+      showTeacherMessage("Failed to sign out. Please try again.", true);
+      console.error("Error signing out:", error);
+    }
+  });
+
   // Handle unregister functionality
   async function handleUnregister(event) {
     const button = event.target;
@@ -94,6 +161,10 @@ document.addEventListener("DOMContentLoaded", () => {
       } else {
         messageDiv.textContent = result.detail || "An error occurred";
         messageDiv.className = "error";
+        if (response.status === 401) {
+          setTeacherMode(false);
+          fetchActivities();
+        }
       }
 
       messageDiv.classList.remove("hidden");
@@ -139,6 +210,10 @@ document.addEventListener("DOMContentLoaded", () => {
       } else {
         messageDiv.textContent = result.detail || "An error occurred";
         messageDiv.className = "error";
+        if (response.status === 401) {
+          setTeacherMode(false);
+          fetchActivities();
+        }
       }
 
       messageDiv.classList.remove("hidden");
@@ -156,5 +231,13 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Initialize app
+  fetch("/teacher/session")
+    .then((response) => {
+      if (response.ok) {
+        setTeacherMode(true);
+        fetchActivities();
+      }
+    })
+    .catch((error) => console.error("Error checking teacher session:", error));
   fetchActivities();
 });
